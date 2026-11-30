@@ -2,6 +2,7 @@ package se.brfparlan.emailassist.execution
 
 import java.nio.file.{Files, Path}
 import java.security.KeyStore
+import java.time.Instant
 import java.security.cert.CertificateFactory
 import java.util.Properties
 import javax.net.ssl.{SSLContext, SSLSocketFactory, TrustManagerFactory}
@@ -11,11 +12,11 @@ import scala.util.Using
 import scala.util.control.NonFatal
 
 import jakarta.mail.internet.{InternetAddress, MimeMessage}
-import jakarta.mail.search.MessageIDTerm
-import jakarta.mail.{Flags, Folder, Message, MessagingException, Session, Store}
+import jakarta.mail.search.{FlagTerm, MessageIDTerm}
+import jakarta.mail.{BodyPart, FetchProfile, Flags, Folder, Message, MessagingException, Multipart, Part, Session, Store}
 import org.eclipse.angus.mail.imap.IMAPFolder
 
-import se.brfparlan.emailassist.model.{ActionProposal, DeleteMessage, DraftReply, MoveToFolder}
+import se.brfparlan.emailassist.model.{ActionProposal, DeleteMessage, DraftReply, EmailMessage, MoveToFolder}
 import java.security.cert.Certificate
 
 final case class MessageSummary(subject: String, from: String, date: String)
@@ -45,6 +46,29 @@ final class ImapMailbox private (store: Store, config: MailConfig) extends Mailb
     case m: MoveToFolder => move(m)
     case d: DraftReply   => saveDraft(d)
     case x: DeleteMessage => delete(x)
+
+  /** Most recently arrived messages first; at most `limit`. */
+  def listRecent(folder: String, limit: Int): Either[String, List[EmailMessage]] =
+    withOpenFolder(folder, Folder.READ_ONLY) { f =>
+      attempt {
+        val count = f.getMessageCount
+        toEmailMessages(f, f.getMessages(math.max(1, count - limit + 1), count))
+      }
+    }
+
+  /** Unread messages, newest first; at most `limit`. */
+  def listUnread(folder: String, limit: Int): Either[String, List[EmailMessage]] =
+    withOpenFolder(folder, Folder.READ_ONLY) { f =>
+      attempt {
+        val unread = f.search(FlagTerm(Flags(Flags.Flag.SEEN), false))
+        toEmailMessages(f, unread.takeRight(limit))
+      }
+    }
+
+  def get(folder: String, messageId: String): Either[String, EmailMessage] =
+    withOpenFolder(folder, Folder.READ_ONLY) { f =>
+      find(f, messageId).flatMap(m => attempt(toEmailMessage(f, m)))
+    }
 
   def close(): Unit =
     try store.close()
@@ -128,6 +152,30 @@ final class ImapMailbox private (store: Store, config: MailConfig) extends Mailb
       case many       => Left(s"${many.length} messages match $messageId in '${folder.getFullName}'; refusing to act")
     }
 
+  private def toEmailMessages(folder: Folder, msgs: Array[Message]): List[EmailMessage] =
+    val fp = FetchProfile()
+    fp.add(FetchProfile.Item.ENVELOPE)
+    fp.add(FetchProfile.Item.FLAGS)
+    folder.fetch(msgs, fp)
+    msgs.toList.map(toEmailMessage(folder, _)).sortBy(_.date)(using Ordering[Instant].reverse)
+
+  // Must be called while the folder is open: the body is fetched lazily.
+  private def toEmailMessage(folder: Folder, msg: Message): EmailMessage =
+    val uid = folder match
+      case imap: IMAPFolder => imap.getUID(msg)
+      case _                => -1L
+    val date = Option(msg.getReceivedDate).orElse(Option(msg.getSentDate)).map(_.toInstant).getOrElse(Instant.EPOCH)
+    EmailMessage(
+      folder = folder.getFullName,
+      uid = uid,
+      messageId = Option(msg.getHeader("Message-ID")).flatMap(_.headOption).map(ImapMailbox.normalizeId).getOrElse(""),
+      subject = Option(msg.getSubject).getOrElse("(no subject)"),
+      from = Option(msg.getFrom).toList.flatten.map(_.toString).mkString(", "),
+      to = Option(msg.getRecipients(Message.RecipientType.TO)).toList.flatten.map(_.toString),
+      date = date,
+      body = ImapMailbox.bodyText(msg).take(ImapMailbox.MaxBodyChars)
+    )
+
   private def attempt[A](body: => A): Either[String, A] =
     try Right(body)
     catch case e: MessagingException => Left(Option(e.getMessage).getOrElse(e.getClass.getSimpleName))
@@ -155,6 +203,40 @@ object ImapMailbox:
     a.stripPrefix("Folders/") == b.stripPrefix("Folders/")
 
   def normalizeId(id: String): String = id.trim.stripPrefix("<").stripSuffix(">")
+
+  val MaxBodyChars = 20000
+
+  /** Prefers text/plain, falls back to tag-stripped text/html; attachments are skipped. */
+  def bodyText(part: Part): String =
+    plainText(part).orElse(htmlText(part).map(stripHtml)).getOrElse("").trim
+
+  private def isAttachment(part: Part): Boolean =
+    Option(part.getDisposition).exists(_.equalsIgnoreCase(Part.ATTACHMENT))
+
+  private def children(mp: Multipart): List[BodyPart] = List.range(0, mp.getCount).map(mp.getBodyPart)
+
+  private def plainText(part: Part): Option[String] =
+    if isAttachment(part) then None
+    else if part.isMimeType("text/plain") then Some(part.getContent.toString)
+    else if part.isMimeType("multipart/*") then
+      Some(children(part.getContent.asInstanceOf[Multipart]).flatMap(plainText).mkString("\n")).filter(_.nonEmpty)
+    else None
+
+  private def htmlText(part: Part): Option[String] =
+    if isAttachment(part) then None
+    else if part.isMimeType("text/html") then Some(part.getContent.toString)
+    else if part.isMimeType("multipart/*") then
+      Some(children(part.getContent.asInstanceOf[Multipart]).flatMap(htmlText).mkString("\n")).filter(_.nonEmpty)
+    else None
+
+  private def stripHtml(html: String): String =
+    html
+      .replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ")
+      .replaceAll("(?i)<br\\s*/?>|</p>|</div>|</tr>|</li>", "\n")
+      .replaceAll("(?s)<[^>]+>", "")
+      .replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+      .replaceAll("[ \\t]+", " ")
+      .replaceAll("\\n\\s*\\n+", "\n\n")
 
   /** Trusts only the certificates in `certFile`, e.g. the Proton Bridge self-signed certificate. */
   private def socketFactory(certFile: Path): SSLSocketFactory =

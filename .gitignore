@@ -2,5 +2,4 @@
 .metals/
 .scala-build/
 .vscode/
-proton-bridge-cert.pem
 .brf/

@@ -1,5 +1,5 @@
 # Agent instructions for Scala code
 
-Try using the Scala Metals MCP server rather than running a shell.
+Prefer "idiomatic" or, alternatively, direct-style Scala, rather than pure functional like Typelevel or ZIO.
 
-Prefer "idiomatic" or, alternatively, direct-style Scala, rather than Typelevel or ZIO.
+Try writing DRY code.
