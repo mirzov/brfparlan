@@ -1,9 +1,10 @@
-package se.brfparlan.model.knowledge
+package se.brfparlan.emailassist.knowledge
 
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths, StandardCopyOption}
 
+import scala.collection.mutable
 import scala.util.control.NonFatal
 
 import io.circe.{Decoder, Json}
@@ -83,10 +84,29 @@ object KnowledgeStore:
       ids.groupBy(identity).collect { case (id, occurrences) if occurrences.size > 1 => id }.toSeq.sorted
 
     val topicIds = kb.topics.map(_.id).toSet
+    val roots = kb.topics.filter(_.parents.isEmpty).map(_.id)
     val problems =
       duplicates(kb.topics.map(_.id)).map(id => s"duplicate topic id '$id'") ++
       kb.topics.flatMap(t => t.parents.filterNot(topicIds).map(p => s"topic '${t.id}' has unknown parent '$p'")) ++
+      (if kb.topics.isEmpty || roots.size == 1 then Nil
+       else if roots.isEmpty then List("there is no root topic (a topic without parents)")
+       else List(s"there must be exactly one root topic, found ${roots.mkString("'", "', '", "'")}")) ++
+      findCycle(kb.topics).map(cycle => s"topic parents form a cycle: ${cycle.mkString(" → ")}") ++
       duplicates(kb.facts.map(_.id)).map(id => s"duplicate fact id '$id'") ++
       kb.facts.filterNot(f => topicIds(f.topicId)).map(f => s"fact '${f.id}' refers to unknown topic '${f.topicId}'")
 
     if problems.isEmpty then Right(()) else Left(problems.mkString("invalid knowledge base: ", "; ", ""))
+
+  /** A path `a → parent → … → a` if following parents ever returns to a topic. */
+  private def findCycle(topics: Seq[Topic]): Option[List[Topic.Id]] =
+    val parentsOf = topics.map(t => t.id -> t.parents).toMap
+    val finished = mutable.Set.empty[Topic.Id]
+    // `path` holds the topics currently being visited, most recent first.
+    def visit(id: Topic.Id, path: List[Topic.Id]): Option[List[Topic.Id]] =
+      if path.contains(id) then Some((id :: path.takeWhile(_ != id).reverse) :+ id)
+      else if finished(id) then None
+      else
+        val found = parentsOf.getOrElse(id, Nil).iterator.map(visit(_, id :: path)).collectFirst { case Some(c) => c }
+        finished += id
+        found
+    topics.iterator.map(t => visit(t.id, Nil)).collectFirst { case Some(c) => c }

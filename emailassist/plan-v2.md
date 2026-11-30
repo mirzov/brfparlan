@@ -161,8 +161,9 @@ final case class RetireFact(factId: String, validUntil: Instant, reason: String,
 | `classify.md` | Classification instructions |
 | `propose-triage.md` | Mail and knowledge proposal instructions |
 | `propose-learn.md` | Knowledge-only instructions for `learn` |
+| `knowledge.md` | The knowledge-curation guidance below, shared by both propose prompts |
 
-The knowledge-curation guidance (in the propose files):
+The knowledge-curation guidance (in `knowledge.md`):
 - One atomic statement per fact, in Swedish.
 - Before proposing a new topic, check whether an existing one fits.
 - Put general rules on the highest topic they apply to.
@@ -173,7 +174,7 @@ The files are loaded at runtime, so prompt tuning needs no recompilation.
 ### 3.8 Mailbox additions
 
 - `listFolders(): Either[String, List[String]]`: feeds candidate-folder validation and the prompt.
-- `listHeaders(folder, since, limit)`: envelope only, oldest first (uid, Message-ID, date, from, subject).
+- `listHeaders(folder, since)`: envelope only, oldest first (uid, Message-ID, date, from, subject). `--limit` is applied by the loop, after skipping emails the ledger already has.
 - `getByUid(folder, uid)`: the full `EmailMessage`, which gains `seen`/`answered` flags.
 - **Reconnect on demand.** Human review can take minutes, so before each IMAP operation the connection is checked with `store.isConnected` and reopened if it dropped.
 - Message identity: proposals keep both `uid` and Message-ID, and execution still looks messages up by Message-ID, which still works after a message has moved. `find` already normalizes ids with and without angle brackets.

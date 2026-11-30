@@ -1,3 +1,5 @@
+> **Legacy.** This harness is superseded by [emailassist](../emailassist/README.md), which drives the Claude API itself and keeps its domain knowledge in a reviewed knowledge base (`emailassist/.brf/`) instead of skills. The `.mcp.json` here, including its `brf-mail-mcp` server (which no longer exists), and the skills in `.claude/` are kept for reference only.
+
 ## Harness for the email assistant
 
 The purpose of the harness is to run agents that will use 3 MCP servers:

@@ -1,4 +1,4 @@
-package se.brfparlan.model.knowledge
+package se.brfparlan.emailassist.knowledge
 
 import scala.language.dynamics
 

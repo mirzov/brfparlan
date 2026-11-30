@@ -1,7 +1,6 @@
-package se.brfparlan.model.knowledge
+package se.brfparlan.emailassist.knowledge
 
-import java.time.Instant
-import java.time.LocalDate
+import java.time.{Instant, LocalDate, ZoneOffset}
 import java.net.{URI, URL}
 import scala.util.Try
 import io.circe.{Codec, Decoder, Encoder}
@@ -15,6 +14,12 @@ case class Fact(
   provenance: Option[Provenance]
 ) derives Codec.AsObject
 
+object Fact:
+  /** Validity is tracked in whole days; a day is stored as its start in UTC. */
+  def dayStart(date: LocalDate): Instant = date.atStartOfDay(ZoneOffset.UTC).toInstant
+
+  def dayOf(instant: Instant): LocalDate = LocalDate.ofInstant(instant, ZoneOffset.UTC)
+
 sealed trait Provenance derives Codec.AsObject:
   def date: Option[LocalDate]
 
@@ -24,7 +29,7 @@ object Provenance:
     Encoder.encodeString.contramap(_.toString)
   )
 
-case class EmailSource(emailId: String, date: Option[LocalDate]) extends Provenance
+case class EmailSource(emailId: String, date: Option[LocalDate]) extends Provenance derives Codec.AsObject
 case class BoardMeeting(meetingNumber: Int, date: Option[LocalDate]) extends Provenance
 
 case class WebPage(url: URL, date: Option[LocalDate]) extends Provenance

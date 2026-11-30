@@ -1,4 +1,4 @@
-package se.brfparlan.model.knowledge
+package se.brfparlan.emailassist.knowledge
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -13,6 +13,8 @@ trait Topic:
   def name: String
   def description: String
   def parents: Seq[Topic.Id]
+  /** The IMAP folder that mail about this topic is sorted into, if any. */
+  def mailFolder: Option[String]
 
 
 object Topic:
@@ -22,8 +24,17 @@ object Topic:
     id: Topic.Id,
     name: String,
     description: String,
-    parents: Seq[Topic.Id]
+    parents: Seq[Topic.Id],
+    mailFolder: Option[String]
   ) extends Topic derives Codec.AsObject
+
+  def apply(
+    id: Topic.Id,
+    name: String,
+    description: String,
+    parents: Seq[Topic.Id],
+    mailFolder: Option[String] = None
+  ): Topic = TopicImpl(id, name, description, parents, mailFolder)
 
   private def asImpl(topic: Topic): TopicImpl = topic match
     case impl: TopicImpl => impl
@@ -31,26 +42,33 @@ object Topic:
       id = topic.id,
       name = topic.name,
       description = topic.description,
-      parents = topic.parents
+      parents = topic.parents,
+      mailFolder = topic.mailFolder
     )
 
   given Codec[Topic] = Codec.from(
     Decoder[TopicImpl].map(identity),
-    Encoder.AsObject[TopicImpl].contramapObject(asImpl)
+    Encoder.AsObject[TopicImpl].contramapObject(asImpl).mapJsonObject(_.filter((_, v) => !v.isNull))
   )
 
   private val validIdPattern = "^[a-z]+[a-z0-9_]*$".r
 
-  /** Creates a Topic.Id from a String by stripping whitespace and diacritics */
-  def makeId(name: String): Id = toAscii(name)
+  /** Creates a valid Topic.Id from a name: diacritics are stripped, every run of other characters
+    * becomes a single `_`, and a `t_` prefix is added if the result would start with a digit.
+    */
+  def makeId(name: String): Id =
+    val slug = toAscii(name).split("[^a-z0-9]+").filter(_.nonEmpty).mkString("_")
+    if slug.isEmpty then "topic"
+    else if slug.head.isLetter then slug
+    else s"t_$slug"
 
   def parseId(s: String): Option[Id] = if validIdPattern.matches(s) then Some(s) else None
 
   def parseFile(path: Path): Seq[Topic] =
-    decode[Seq[TopicImpl]](Files.readString(path)).fold(throw _, identity)
+    decode[Seq[Topic]](Files.readString(path)).fold(throw _, identity)
 
   def writeFile(topics: Seq[Topic], path: Path): Unit =
-    Files.writeString(path, topics.map(asImpl).asJson.spaces2)
+    Files.writeString(path, topics.asJson.spaces2)
 
 end Topic
 

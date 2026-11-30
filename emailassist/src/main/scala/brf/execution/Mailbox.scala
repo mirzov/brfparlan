@@ -2,9 +2,9 @@ package se.brfparlan.emailassist.execution
 
 import java.nio.file.{Files, Path}
 import java.security.KeyStore
-import java.time.Instant
-import java.security.cert.CertificateFactory
-import java.util.Properties
+import java.security.cert.{Certificate, CertificateFactory}
+import java.time.{Instant, LocalDate}
+import java.util.{Date, Properties}
 import javax.net.ssl.{SSLContext, SSLSocketFactory, TrustManagerFactory}
 
 import scala.jdk.CollectionConverters.*
@@ -12,58 +12,93 @@ import scala.util.Using
 import scala.util.control.NonFatal
 
 import jakarta.mail.internet.{InternetAddress, MimeMessage}
-import jakarta.mail.search.{FlagTerm, MessageIDTerm}
-import jakarta.mail.{BodyPart, FetchProfile, Flags, Folder, Message, MessagingException, Multipart, Part, Session, Store}
+import jakarta.mail.search.{ComparisonTerm, MessageIDTerm, ReceivedDateTerm}
+import jakarta.mail.{BodyPart, FetchProfile, Flags, Folder, Message, MessagingException, Multipart, Part, Session, Store, UIDFolder}
 import org.eclipse.angus.mail.imap.IMAPFolder
 
-import se.brfparlan.emailassist.model.{ActionProposal, DeleteMessage, DraftReply, EmailMessage, MoveToFolder}
-import java.security.cert.Certificate
+import se.brfparlan.emailassist.model.{
+  DeleteMessage, DraftReply, EmailMessage, MailAction, MailFolders, MessageHeader, MoveToFolder
+}
 
 final case class MessageSummary(subject: String, from: String, date: String)
 
 trait Mailbox:
-  def describe(proposal: ActionProposal): Either[String, MessageSummary]
+  /** Full names of all folders that can hold messages. */
+  def listFolders(): Either[String, List[String]]
+
+  /** Envelopes of the messages in `folder`, oldest first; with `since`, only those received on or after that day. */
+  def listHeaders(folder: String, since: Option[LocalDate]): Either[String, List[MessageHeader]]
+
+  def getByUid(folder: String, uid: Long): Either[String, EmailMessage]
+
+  def describe(action: MailAction): Either[String, MessageSummary]
 
   /** Performs the action and returns a short description of what was done. */
-  def execute(proposal: ActionProposal): Either[String, String]
+  def execute(action: MailAction): Either[String, String]
 
-final class ImapMailbox private (store: Store, config: MailConfig) extends Mailbox, AutoCloseable:
+final class ImapMailbox private (store: Store, config: MailConfig, password: String) extends Mailbox, AutoCloseable:
 
-  def describe(proposal: ActionProposal): Either[String, MessageSummary] =
-    withOpenFolder(proposal.sourceFolder, Folder.READ_ONLY) { folder =>
-      find(folder, proposal.messageId).flatMap { msg =>
+  def listFolders(): Either[String, List[String]] =
+    ensureConnected().flatMap { _ =>
+      attempt {
+        store.getDefaultFolder.list("*").toList
+          .filter(f => (f.getType & Folder.HOLDS_MESSAGES) != 0)
+          .map(_.getFullName)
+          .sorted
+      }
+    }
+
+  def listHeaders(folder: String, since: Option[LocalDate]): Either[String, List[MessageHeader]] =
+    withOpenFolder(folder, Folder.READ_ONLY) { f =>
+      attempt {
+        val msgs = since match
+          case Some(day) =>
+            f.search(ReceivedDateTerm(ComparisonTerm.GE, Date.from(day.atStartOfDay(EmailMessage.Zone).toInstant)))
+          case None => f.getMessages
+        val fp = FetchProfile()
+        fp.add(FetchProfile.Item.ENVELOPE)
+        fp.add(UIDFolder.FetchProfileItem.UID)
+        f.fetch(msgs, fp)
+        msgs.toList
+          .map { msg =>
+            MessageHeader(
+              uid = uidOf(f, msg),
+              messageId = messageIdOf(msg),
+              date = dateOf(msg),
+              from = fromOf(msg),
+              subject = subjectOf(msg)
+            )
+          }
+          .sortBy(h => (h.date, h.uid))
+      }
+    }
+
+  def getByUid(folder: String, uid: Long): Either[String, EmailMessage] =
+    withOpenFolder(folder, Folder.READ_ONLY) {
+      case imap: IMAPFolder =>
+        attempt(Option(imap.getMessageByUID(uid)))
+          .flatMap(_.toRight(s"message with uid $uid not found in '$folder'"))
+          .flatMap(msg => attempt(toEmailMessage(imap, msg)))
+      case other => Left(s"unexpected folder type ${other.getClass.getName}")
+    }
+
+  def describe(action: MailAction): Either[String, MessageSummary] =
+    withOpenFolder(action.sourceFolder, Folder.READ_ONLY) { folder =>
+      find(folder, action.messageId).flatMap { msg =>
         attempt {
           MessageSummary(
-            subject = Option(msg.getSubject).getOrElse("(no subject)"),
-            from = Option(msg.getFrom).toList.flatten.map(_.toString).mkString(", "),
+            subject = subjectOf(msg),
+            from = fromOf(msg),
             date = Option(msg.getSentDate).map(_.toString).getOrElse("(unknown)")
           )
         }
       }
     }
 
-  def execute(proposal: ActionProposal): Either[String, String] = proposal match
-    case m: MoveToFolder => move(m)
-    case d: DraftReply   => saveDraft(d)
+  def execute(action: MailAction): Either[String, String] = action match
+    case m: MoveToFolder  => move(m)
+    case d: DraftReply    => saveDraft(d)
     case x: DeleteMessage => delete(x)
-
-  /** Most recently arrived messages first; at most `limit`. */
-  def listRecent(folder: String, limit: Int): Either[String, List[EmailMessage]] =
-    withOpenFolder(folder, Folder.READ_ONLY) { f =>
-      attempt {
-        val count = f.getMessageCount
-        toEmailMessages(f, f.getMessages(math.max(1, count - limit + 1), count))
-      }
-    }
-
-  /** Unread messages, newest first; at most `limit`. */
-  def listUnread(folder: String, limit: Int): Either[String, List[EmailMessage]] =
-    withOpenFolder(folder, Folder.READ_ONLY) { f =>
-      attempt {
-        val unread = f.search(FlagTerm(Flags(Flags.Flag.SEEN), false))
-        toEmailMessages(f, unread.takeRight(limit))
-      }
-    }
 
   def get(folder: String, messageId: String): Either[String, EmailMessage] =
     withOpenFolder(folder, Folder.READ_ONLY) { f =>
@@ -90,7 +125,7 @@ final class ImapMailbox private (store: Store, config: MailConfig) extends Mailb
 
   // Deletion is recoverable: the message goes to the trash folder rather than being expunged.
   private def delete(x: DeleteMessage): Either[String, String] =
-    if ImapMailbox.sameFolder(x.sourceFolder, config.trashFolder) then
+    if MailFolders.same(x.sourceFolder, config.trashFolder) then
       Left(s"message is already in the trash folder '${config.trashFolder}'")
     else
       withOpenFolder(x.sourceFolder, Folder.READ_WRITE) { source =>
@@ -117,15 +152,20 @@ final class ImapMailbox private (store: Store, config: MailConfig) extends Mailb
           reply.setText(d.draftContent, "UTF-8")
           reply.setFlag(Flags.Flag.DRAFT, true)
           reply.saveChanges()
-          //println(s"In-Reply-To: ${reply.getHeader("In-Reply-To").mkString(", ")}")
-          //println(s"References: ${reply.getHeader("References").mkString(", ")}")
           drafts.appendMessages(Array(reply))
         }
       yield s"reply draft saved in '${drafts.getFullName}'"
     }
 
+  // Human review can take minutes, long enough for the server to drop an idle connection.
+  private def ensureConnected(): Either[String, Unit] =
+    try
+      if !store.isConnected then store.connect(config.host, config.port, config.user, password)
+      Right(())
+    catch case NonFatal(e) => Left(s"could not reconnect to ${config.host}:${config.port}: ${e.getMessage}")
+
   private def withOpenFolder[A](name: String, mode: Int)(body: Folder => Either[String, A]): Either[String, A] =
-    resolveFolder(name).flatMap { folder =>
+    ensureConnected().flatMap(_ => resolveFolder(name)).flatMap { folder =>
       attempt(folder.open(mode)).flatMap { _ =>
         try body(folder)
         finally
@@ -152,28 +192,35 @@ final class ImapMailbox private (store: Store, config: MailConfig) extends Mailb
       case many       => Left(s"${many.length} messages match $messageId in '${folder.getFullName}'; refusing to act")
     }
 
-  private def toEmailMessages(folder: Folder, msgs: Array[Message]): List[EmailMessage] =
-    val fp = FetchProfile()
-    fp.add(FetchProfile.Item.ENVELOPE)
-    fp.add(FetchProfile.Item.FLAGS)
-    folder.fetch(msgs, fp)
-    msgs.toList.map(toEmailMessage(folder, _)).sortBy(_.date)(using Ordering[Instant].reverse)
+  private def uidOf(folder: Folder, msg: Message): Long = folder match
+    case imap: IMAPFolder => imap.getUID(msg)
+    case _                => -1L
+
+  // MimeMessage.getMessageID is served from the IMAP envelope, unlike getHeader.
+  private def messageIdOf(msg: Message): String = msg match
+    case mime: MimeMessage => Option(mime.getMessageID).map(ImapMailbox.normalizeId).getOrElse("")
+    case _ => Option(msg.getHeader("Message-ID")).flatMap(_.headOption).map(ImapMailbox.normalizeId).getOrElse("")
+
+  private def dateOf(msg: Message): Instant =
+    Option(msg.getReceivedDate).orElse(Option(msg.getSentDate)).map(_.toInstant).getOrElse(Instant.EPOCH)
+
+  private def fromOf(msg: Message): String = Option(msg.getFrom).toList.flatten.map(_.toString).mkString(", ")
+
+  private def subjectOf(msg: Message): String = Option(msg.getSubject).getOrElse("(no subject)")
 
   // Must be called while the folder is open: the body is fetched lazily.
   private def toEmailMessage(folder: Folder, msg: Message): EmailMessage =
-    val uid = folder match
-      case imap: IMAPFolder => imap.getUID(msg)
-      case _                => -1L
-    val date = Option(msg.getReceivedDate).orElse(Option(msg.getSentDate)).map(_.toInstant).getOrElse(Instant.EPOCH)
     EmailMessage(
       folder = folder.getFullName,
-      uid = uid,
-      messageId = Option(msg.getHeader("Message-ID")).flatMap(_.headOption).map(ImapMailbox.normalizeId).getOrElse(""),
-      subject = Option(msg.getSubject).getOrElse("(no subject)"),
-      from = Option(msg.getFrom).toList.flatten.map(_.toString).mkString(", "),
+      uid = uidOf(folder, msg),
+      messageId = messageIdOf(msg),
+      subject = subjectOf(msg),
+      from = fromOf(msg),
       to = Option(msg.getRecipients(Message.RecipientType.TO)).toList.flatten.map(_.toString),
-      date = date,
-      body = ImapMailbox.bodyText(msg).take(ImapMailbox.MaxBodyChars)
+      date = dateOf(msg),
+      body = ImapMailbox.bodyText(msg).take(ImapMailbox.MaxBodyChars),
+      seen = msg.isSet(Flags.Flag.SEEN),
+      answered = msg.isSet(Flags.Flag.ANSWERED)
     )
 
   private def attempt[A](body: => A): Either[String, A] =
@@ -196,11 +243,8 @@ object ImapMailbox:
       config.certFile.foreach(cert => props.put("mail.imap.ssl.socketFactory", socketFactory(cert)))
       val store = Session.getInstance(props).getStore("imap")
       store.connect(config.host, config.port, config.user, password)
-      Right(ImapMailbox(store, config))
+      Right(ImapMailbox(store, config, password))
     catch case NonFatal(e) => Left(s"could not connect to ${config.host}:${config.port}: ${e.getMessage}")
-
-  def sameFolder(a: String, b: String): Boolean =
-    a.stripPrefix("Folders/") == b.stripPrefix("Folders/")
 
   def normalizeId(id: String): String = id.trim.stripPrefix("<").stripSuffix(">")
 

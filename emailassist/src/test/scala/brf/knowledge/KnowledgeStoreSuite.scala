@@ -1,4 +1,4 @@
-package se.brfparlan.model.knowledge
+package se.brfparlan.emailassist.knowledge
 
 import java.net.URI
 import java.nio.file.{Files, Path}
@@ -63,17 +63,14 @@ class KnowledgeStoreSuite extends munit.FunSuite:
     val dir = withTopics()
     val store = KnowledgeStore(dir)
     val loaded = store.load().fold(fail(_), identity)
-    val extra = new Topic:
-      val id = Topic.makeId("maklarinfo")
-      val name = "Mäklarinformation"
-      val description = "Information för mäklare"
-      val parents = Seq(allmant)
+    val extra = Topic(Topic.makeId("maklarinfo"), "Mäklarinformation", "Information för mäklare", Seq(allmant),
+      Some("Folders/BrfPärlan/Mäklare"))
     assertEquals(store.save(loaded.copy(topics = loaded.topics :+ extra, facts = facts)), Right(()))
 
     val reloaded = KnowledgeStore(dir).load().fold(fail(_), identity)
     assertEquals(reloaded.facts, facts)
-    assertEquals(reloaded.topics.map(t => (t.id, t.name, t.description, t.parents)),
-      (loaded.topics :+ extra).map(t => (t.id, t.name, t.description, t.parents)))
+    assertEquals(reloaded.topics.map(t => (t.id, t.name, t.description, t.parents, t.mailFolder)),
+      (loaded.topics :+ extra).map(t => (t.id, t.name, t.description, t.parents, t.mailFolder)))
     assertEquals(Files.list(dir).iterator.asScala.map(_.getFileName.toString).toSet,
       Set("topics.json", "facts.json"))
     assert(!Files.readString(dir.resolve("facts.json")).contains("null"), "None fields should be omitted")
@@ -112,6 +109,25 @@ class KnowledgeStoreSuite extends munit.FunSuite:
     val dir = withTopics()
     Files.writeString(dir.resolve("facts.json"), "{not json")
     assert(KnowledgeStore(dir).load().isLeft)
+  }
+
+  test("validate requires exactly one root topic") {
+    def topic(id: String, parents: String*) =
+      Topic(Topic.makeId(id), id, id, parents.map(Topic.makeId))
+    val twoRoots = KnowledgeStore.validate(KnowledgeBase(Seq(topic("a"), topic("b")), Nil))
+    assert(twoRoots.left.exists(_.contains("exactly one root topic, found 'a', 'b'")), twoRoots)
+    assertEquals(KnowledgeStore.validate(KnowledgeBase(Seq(topic("a"), topic("b", "a")), Nil)), Right(()))
+  }
+
+  test("validate rejects parent cycles") {
+    def topic(id: String, parents: String*) =
+      Topic(Topic.makeId(id), id, id, parents.map(Topic.makeId))
+    val cycle = KnowledgeStore.validate(KnowledgeBase(Seq(topic("a"), topic("b", "c"), topic("c", "b")), Nil))
+    assert(cycle.left.exists(_.contains("topic parents form a cycle: b → c → b")), cycle)
+    val noRoot = KnowledgeStore.validate(KnowledgeBase(Seq(topic("a", "b"), topic("b", "a")), Nil))
+    assert(noRoot.left.exists(e => e.contains("no root topic") && e.contains("cycle")), noRoot)
+    val diamond = Seq(topic("a"), topic("b", "a"), topic("c", "a"), topic("d", "b", "c"))
+    assertEquals(KnowledgeStore.validate(KnowledgeBase(diamond, Nil)), Right(()))
   }
 
 end KnowledgeStoreSuite
