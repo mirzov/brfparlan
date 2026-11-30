@@ -34,6 +34,11 @@ object Topic:
       parents = topic.parents
     )
 
+  given Codec[Topic] = Codec.from(
+    Decoder[TopicImpl].map(identity),
+    Encoder.AsObject[TopicImpl].contramapObject(asImpl)
+  )
+
   private val validIdPattern = "^[a-z]+[a-z0-9_]*$".r
 
   /** Creates a Topic.Id from a String by stripping whitespace and diacritics */
