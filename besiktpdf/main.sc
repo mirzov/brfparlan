@@ -1,5 +1,6 @@
-//> using scala 3.8.1
-//> using dep com.lihaoyi::os-lib:0.11.8
+//> using jvm system
+//> using scala 3.9.0
+//> using dep com.lihaoyi::os-lib:0.11.10
 
 import scala.io.Source
 
@@ -37,11 +38,12 @@ def pdfPages: Iterator[(apartment: String, startPage: Int, endPage: Int)] =
 			(apartment = pair.head.apartment, startPage = pair.head.page, endPage = pair.last.page - 1)
 
 def qpdfCommands = pdfPages.map: apt =>
-	s"""qpdf ./pdfs/GB1-Bygg.pdf --pages . 1-2,${apt.startPage}-${apt.endPage},122-124 -- ./pdfs/GB1-Bygg_byApartment/${apt.apartment}.pdf"""
+	// prepend '1-2,' and/or append ',122-124' to the page range to include the prologue and/or the common-area pages
+	s"""qpdf ./pdfs/GB1-Bygg.pdf --pages . ${apt.startPage}-${apt.endPage} -- ./pdfs/GB1-Bygg_byApartment/${apt.apartment}.pdf"""
 
 def splitPdf: Unit =
 	qpdfCommands.foreach: cmdTxt =>
 		os.proc("bash", "-c", cmdTxt).call(stdout = os.Inherit, stderr = os.Inherit)
 
-//qpdfCommands.foreach(println)
+qpdfCommands.foreach(println)
 //splitPdf

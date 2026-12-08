@@ -1,6 +1,9 @@
-//> using scala 3.8.1
+//> using jvm system
+//> using scala 3.9.0
 //> using dep "com.github.tototoshi::scala-csv:2.0.0"
 //> using dep "com.sun.mail:jakarta.mail:2.0.2"
+
+import jakarta.mail.Message.RecipientType
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -169,8 +172,8 @@ def sendBesiktEmails(): Unit = besiktMailing
 		case (email, aparts) => //if boardEmails.contains(email) =>
 			val apartList = aparts.mkString(", ")
 			ProtonMailer.sendEmail(
-				to = email,
-				apart = apartList,
+				to = Seq(email),
+				recType = RecipientType.TO,
 				attachments = aparts.map(apart => pdfsFolder.resolve(s"$apart.pdf"))
 			)
 			println(s"Sent email to $email about apartment(s): $apartList")
