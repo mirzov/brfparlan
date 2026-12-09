@@ -27,13 +27,15 @@ def sendBesiktEmails(): Unit = besiktMailing
 			ProtonMailer.sendEmail(
 				to = Seq(email),
 				recType = RecipientType.TO,
-				attachments = aparts.map(apart => pdfsFolder.resolve(s"$apart.pdf"))
+				subject = s"Pärlan, $apartList, besiktning uppföljning",
+				attachments = aparts.map(apart => pdfsFolder.resolve(s"$apart.pdf")),
+				replyTo = Seq("nellie.skog@obos.se", "besikt@brfparlan.se")
 			)
 			println(s"Sent email to $email about apartment(s): $apartList")
 
 
-println(besiktMailing.map(_.email).distinct.size)
-println(members.map(_.apartmentNumber).distinct.size)
+// println(besiktMailing.map(_.email).distinct.size)
+// println(members.map(_.apartmentNumber).distinct.size)
 besiktMailing.filter(_.aparts.size > 1).foreach: (email, aparts) =>
 	println(s"Email $email has multiple apartments: ${aparts.mkString(", ")}")
 //sendBesiktEmails()

@@ -8,6 +8,7 @@ import java.nio.file.Paths
 import java.nio.file.Path
 import java.util.Properties
 import jakarta.mail.Message.RecipientType
+import jakarta.mail.Address
 import jakarta.mail.Session
 import jakarta.mail.Authenticator
 import jakarta.mail.PasswordAuthentication
@@ -17,12 +18,11 @@ import jakarta.mail.Transport
 object ProtonMailer:
   private val smtpHost = "smtp.protonmail.ch"
   private val smtpPort = "587"
-  private val username = "it|brfparlan".replace("|", "@") + ".se"
-  private val subject  = "Pärlan - viktig info om ekonomisk förvaltning"
+  private val username = "besikt|brfparlan".replace("|", "@") + ".se"
   private val password = Files.readString(Paths.get("token.txt")).trim
-  private val html     = Files.readString(Paths.get("email_bredablick.html"))
+  private val html     = Files.readString(Paths.get("email_besikt_2026_4.html"))
 
-  def sendEmail(to: Seq[String], recType: RecipientType, attachments: Seq[Path] = Nil): Unit =
+  def sendEmail(to: Seq[String], recType: RecipientType, subject: String, attachments: Seq[Path] = Nil, replyTo: Seq[String] = Nil): Unit =
     val props = new Properties()
     props.put("mail.smtp.auth", "true")
     props.put("mail.smtp.starttls.enable", "true")
@@ -44,6 +44,8 @@ object ProtonMailer:
     //message.setSender(fromAddress)
     to.foreach: recipient =>
       message.addRecipient(recType, new InternetAddress(recipient))
+    if replyTo.nonEmpty then
+      message.setReplyTo(replyTo.map(addr => new InternetAddress(addr): Address).toArray)
     message.setSubject(subject)
     attachments match
       case Seq() =>
